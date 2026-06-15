@@ -1,0 +1,779 @@
+{
+  "name": "VAPI Phone Agent \u2014 Booking Pipeline",
+  "nodes": [
+    {
+      "parameters": {
+        "httpMethod": "POST",
+        "path": "vapi-webhook",
+        "responseMode": "responseNode",
+        "options": {}
+      },
+      "id": "webhook-receiver",
+      "name": "Vapi Webhook",
+      "type": "n8n-nodes-base.webhook",
+      "typeVersion": 2,
+      "position": [
+        220,
+        300
+      ],
+      "webhookId": "vapi-phone-agent",
+      "onError": "continueRegularOutput"
+    },
+    {
+      "parameters": {
+        "conditions": {
+          "options": {
+            "caseSensitive": false,
+            "leftValue": "",
+            "typeValidation": "loose"
+          },
+          "conditions": [
+            {
+              "id": "is-tool-call-type",
+              "leftValue": "={{ $json.body?.message?.toolCallList?.length > 0 }}",
+              "rightValue": true,
+              "operator": {
+                "type": "boolean",
+                "operation": "true"
+              }
+            }
+          ],
+          "combinator": "and"
+        },
+        "options": {}
+      },
+      "id": "is-tool-call-event",
+      "name": "Is Tool Call Event?",
+      "type": "n8n-nodes-base.if",
+      "typeVersion": 2,
+      "position": [
+        440,
+        300
+      ]
+    },
+    {
+      "parameters": {
+        "jsCode": "// DEBUG MODE \u2014 remove console.log calls once routing is confirmed working.\n// Supports both n8n webhook wrapper shapes:\n//   shape A (n8n default): $json.body.message.toolCallList  (raw POST body wrapped in .body)\n//   shape B (passthrough):  $json.message.toolCallList       (body hoisted to top-level)\nconst raw = $input.first().json;\nconst message = raw.body?.message || raw.message || {};\nconst toolCallList = message.toolCallList || [];\nconst callId = message.call?.id || 'unknown';\nconst eventType = message.type || 'unknown';\n\nconsole.log('[ParseToolCalls] eventType:', eventType);\nconsole.log('[ParseToolCalls] callId:', callId);\nconsole.log('[ParseToolCalls] toolCallList.length:', toolCallList.length);\nconsole.log('[ParseToolCalls] raw keys:', Object.keys(raw));\nif (raw.body) console.log('[ParseToolCalls] raw.body keys:', Object.keys(raw.body));\nif (message.toolCallList) console.log('[ParseToolCalls] first tool call id:', message.toolCallList[0]?.id);\n\nif (toolCallList.length === 0) {\n  console.log('[ParseToolCalls] no tool calls \u2014 returning empty array');\n  return [];\n}\n\nconst parsed = toolCallList.map(tc => ({\n  json: {\n    toolCallId: tc.id,\n    functionName: tc.function?.name,\n    arguments: typeof tc.function?.arguments === 'string'\n      ? JSON.parse(tc.function.arguments || '{}')\n      : (tc.function?.arguments || {}),\n    callId,\n    _debug: { eventType, rawKeys: Object.keys(raw) }\n  }\n}));\n\nconsole.log('[ParseToolCalls] parsed functions:', parsed.map(p => p.json.functionName));\nreturn parsed;"
+      },
+      "id": "parse-tool-calls",
+      "name": "Parse Tool Calls",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        660,
+        200
+      ]
+    },
+    {
+      "parameters": {
+        "mode": "expression",
+        "numberOutputs": 6,
+        "output": "={{ Math.max(0, ['getBusinessInfo','searchFaq','checkAvailability','createBooking','transferToHuman','takeMessage'].indexOf($json.functionName)) }}",
+        "options": {}
+      },
+      "id": "tool-router",
+      "name": "Route Tool Call",
+      "type": "n8n-nodes-base.switch",
+      "typeVersion": 3.4,
+      "position": [
+        880,
+        200
+      ]
+    },
+    {
+      "parameters": {
+        "jsCode": "const now = new Date();\nconst days = ['sunday','monday','tuesday','wednesday','thursday','friday','saturday'];\n\n// \u2500\u2500 Configure your business hours here \u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\nconst bh = {\n  monday:    { o: '9:00 AM',  c: '5:00 PM' },\n  tuesday:   { o: '9:00 AM',  c: '5:00 PM' },\n  wednesday: { o: '9:00 AM',  c: '5:00 PM' },\n  thursday:  { o: '9:00 AM',  c: '5:00 PM' },\n  friday:    { o: '9:00 AM',  c: '5:00 PM' },\n  saturday:  { o: '10:00 AM', c: '2:00 PM' },\n  sunday:    { closed: true }\n};\n// \u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\n\nconst today = bh[days[now.getDay()]];\nconst hours = today?.closed ? 'Closed today' : `Open ${today?.o} \u2013 ${today?.c}`;\n\nreturn [{\n  json: {\n    toolCallId: $input.first().json.toolCallId,\n    result: JSON.stringify({\n      businessName: '{{BUSINESS_NAME}}',\n      address:      '{{BUSINESS_ADDRESS}}',\n      phone:        '{{BUSINESS_PHONE}}',\n      hours,\n      todayHours:   hours,\n      timezone:     '{{BUSINESS_TIMEZONE}}'\n    })\n  }\n}];\n"
+      },
+      "id": "tool-get-business-info",
+      "name": "Get Business Info",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        1100,
+        -60
+      ]
+    },
+    {
+      "parameters": {
+        "jsCode": "const query = (($input.first().json.arguments && $input.first().json.arguments.query) || '').toLowerCase();\n\n// \u2500\u2500 Add your FAQ entries here \u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\n// Each entry needs an `answer` string and a `kw` array of keyword strings.\nconst faqs = [\n  {\n    answer: \"We're open Monday through Friday from 9 AM to 5 PM, Saturday 10 AM to 2 PM, and closed Sundays.\",\n    kw: ['hours', 'open', 'close', 'time', 'when', 'schedule']\n  },\n  {\n    answer: \"We're located at {{BUSINESS_ADDRESS}}. {{PARKING_INFO}}\",\n    kw: ['location', 'address', 'find', 'where', 'directions', 'parking']\n  },\n  {\n    answer: \"You can book an appointment by speaking with our AI assistant, calling us directly, or visiting our website.\",\n    kw: ['book', 'appointment', 'schedule', 'reserve', 'availability']\n  },\n  {\n    answer: \"We accept major credit cards, debit, cash, and e-transfer.\",\n    kw: ['payment', 'pay', 'cost', 'price', 'credit', 'cash', 'debit']\n  },\n  {\n    answer: \"Please call us at least 24 hours in advance to cancel or reschedule at no charge.\",\n    kw: ['cancel', 'reschedule', 'change', 'postpone', 'refund', 'policy']\n  }\n];\n// \u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\n\nlet best = null, bestScore = 0;\nfor (const faq of faqs) {\n  const score = faq.kw.filter(k => query.includes(k)).length;\n  if (score > bestScore) { bestScore = score; best = faq; }\n}\n\nconst answer = best\n  ? best.answer\n  : \"I don't have specific information about that. Would you like me to connect you with a team member?\";\n\nreturn [{\n  json: {\n    toolCallId: $input.first().json.toolCallId,\n    result: JSON.stringify({ answer })\n  }\n}];\n"
+      },
+      "id": "tool-search-faq",
+      "name": "Search FAQ",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        1100,
+        80
+      ]
+    },
+    {
+      "parameters": {
+        "resource": "event",
+        "operation": "getAll",
+        "calendar": {
+          "__rl": true,
+          "mode": "id",
+          "value": "{{GOOGLE_CALENDAR_ID}}"
+        },
+        "returnAll": false,
+        "limit": 50,
+        "options": {
+          "timeMin": "={{ new Date(Date.now() + 2*3600000).toISOString() }}",
+          "timeMax": "={{ new Date(Date.now() + 14*86400000).toISOString() }}"
+        }
+      },
+      "id": "tool-check-availability-calendar",
+      "name": "Get Calendar Events",
+      "type": "n8n-nodes-base.googleCalendar",
+      "typeVersion": 1.2,
+      "position": [
+        1100,
+        220
+      ]
+    },
+    {
+      "parameters": {
+        "jsCode": "const calEvents=$input.all().map(i=>i.json);\nlet toolCallId='unknown',serviceType='standard';\ntry{const tc=$('Parse Tool Calls').first().json;toolCallId=tc.toolCallId;serviceType=(tc.arguments&&tc.arguments.serviceType)||'standard';}catch(e){}\nconst dur={consultation:30,standard:60,extended:90}[serviceType]||60;\nconst slots=[];\nconst base=new Date();base.setMinutes(0,0,0);base.setHours(base.getHours()+2);\nfor(let d=0;d<14&&slots.length<3;d++){\n  const day=new Date(base);day.setDate(day.getDate()+d);\n  const dow=day.getDay();if(dow===0)continue;\n  const dayEnd=dow===6?14:17;\n  const startH=d===0?Math.max(9,base.getHours()):9;\n  for(let h=startH;h<dayEnd&&slots.length<3;h++){\n    const s=new Date(day);s.setHours(h,0,0,0);\n    const e=new Date(s.getTime()+dur*60000);\n    if(e.getHours()>dayEnd)continue;\n    const conflict=calEvents.some(ev=>{if(!ev.start||!ev.end)return false;const es=new Date(ev.start.dateTime||ev.start.date),ee=new Date(ev.end.dateTime||ev.end.date);return s<ee&&e>es;});\n    if(!conflict)slots.push({start:s.toISOString(),end:e.toISOString()});\n  }\n}\nconst fmt=iso=>new Date(iso).toLocaleDateString('en-US',{weekday:'long',month:'long',day:'numeric',hour:'numeric',minute:'2-digit',hour12:true});\nlet result;\nif(slots.length===0){result={available:false,message:\"No openings in the next two weeks. Would you like me to take a message?\"};}\nelse{const lines=slots.map((s,i)=>`Option ${i+1}: ${fmt(s.start)} - to book, tell me option ${i+1} and I will use startTime ${s.start} endTime ${s.end}`);result={available:true,message:`Available times (${dur} min):\\n${lines.join('\\n')}\\nWhich option works for you?`,slots};}\nreturn [{json:{toolCallId,result:JSON.stringify(result)}}];"
+      },
+      "id": "tool-process-availability",
+      "name": "Process Availability",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        1340,
+        220
+      ]
+    },
+    {
+      "parameters": {
+        "jsCode": "const tc = $json;\nconst startStr = tc.arguments.startTime;\n\n// Parse day and hour from the ISO string directly to preserve the caller's local offset\n// e.g. '2026-05-19T14:00:00-04:00' -> date part '2026-05-19', hour 14\n// Using Date UTC methods to avoid server timezone shifting the values\nconst datePart = startStr.slice(0, 10); // 'YYYY-MM-DD'\nconst timePart = startStr.slice(11, 16); // 'HH:MM'\nconst hour = parseInt(timePart.slice(0, 2), 10);\n\n// Determine day-of-week from the date string in UTC to avoid DST/tz shifts\nconst utcDate = new Date(datePart + 'T12:00:00Z'); // noon UTC \u2014 safe from day rollover\nconst day = utcDate.getUTCDay(); // 0=Sun, 1=Mon ... 6=Sat\n\nconst isWeekday = day >= 1 && day <= 5;\nconst isWithinHours = hour >= 9 && hour < 17;\n\nif (!isWeekday || !isWithinHours) {\n  return [{\n    json: {\n      toolCallId: tc.toolCallId,\n      allowed: false,\n      result: JSON.stringify({\n        success: false,\n        reason: 'outside_business_hours',\n        message: 'Appointments are only available Monday through Friday between 9 AM and 5 PM Eastern.'\n      })\n    }\n  }];\n}\n\nreturn [{\n  json: {\n    ...tc,\n    allowed: true\n  }\n}];"
+      },
+      "id": "validate-business-hours",
+      "name": "Validate Business Hours",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        1100,
+        380
+      ]
+    },
+    {
+      "parameters": {
+        "conditions": {
+          "options": {
+            "caseSensitive": false,
+            "leftValue": "",
+            "typeValidation": "loose"
+          },
+          "conditions": [
+            {
+              "id": "biz-hours-check",
+              "leftValue": "={{ $json.allowed }}",
+              "rightValue": true,
+              "operator": {
+                "type": "boolean",
+                "operation": "true"
+              }
+            }
+          ],
+          "combinator": "and"
+        },
+        "options": {}
+      },
+      "id": "business-hours-allowed",
+      "name": "Business Hours Allowed?",
+      "type": "n8n-nodes-base.if",
+      "typeVersion": 2,
+      "position": [
+        1340,
+        380
+      ]
+    },
+    {
+      "parameters": {
+        "jsCode": "return items.map(item => ({\n  json: {\n    ...item.json,\n    bookingData: item.json.arguments\n  }\n}));"
+      },
+      "id": "normalize-booking-data",
+      "name": "Normalize Booking Data",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        1580,
+        300
+      ]
+    },
+    {
+      "parameters": {
+        "resource": "event",
+        "operation": "getAll",
+        "calendar": {
+          "__rl": true,
+          "mode": "id",
+          "value": "{{GOOGLE_CALENDAR_ID}}"
+        },
+        "returnAll": true,
+        "options": {
+          "timeMin": "={{ $json.bookingData.startTime }}",
+          "timeMax": "={{ $json.bookingData.endTime }}"
+        }
+      },
+      "id": "get-existing-events",
+      "name": "Get Existing Events",
+      "type": "n8n-nodes-base.googleCalendar",
+      "typeVersion": 1.2,
+      "position": [
+        1800,
+        300
+      ],
+      "alwaysOutputData": true
+    },
+    {
+      "parameters": {
+        "jsCode": "const events = $input.all();\n\nconst tc = $('Normalize Booking Data').first().json;\n\nconst hasConflict = events.some(e => e.json && e.json.id);\n\nif (hasConflict) {\n  return [{\n    json: {\n      toolCallId: tc.toolCallId,\n      conflict: true,\n      result: JSON.stringify({\n        success: false,\n        reason: 'time_unavailable',\n        message: 'That time is already booked. Please choose another time.'\n      })\n    }\n  }];\n}\n\nreturn [{\n  json: {\n    ...tc,\n    conflict: false\n  }\n}];"
+      },
+      "id": "check-conflict",
+      "name": "Check Conflict",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        2020,
+        300
+      ],
+      "alwaysOutputData": true
+    },
+    {
+      "parameters": {
+        "conditions": {
+          "options": {
+            "caseSensitive": false,
+            "leftValue": "",
+            "typeValidation": "loose"
+          },
+          "conditions": [
+            {
+              "id": "conflict-check",
+              "leftValue": "={{ $json.conflict }}",
+              "rightValue": false,
+              "operator": {
+                "type": "boolean",
+                "operation": "false"
+              }
+            }
+          ],
+          "combinator": "and"
+        },
+        "options": {}
+      },
+      "id": "conflict-exists",
+      "name": "Conflict Exists?",
+      "type": "n8n-nodes-base.if",
+      "typeVersion": 2,
+      "position": [
+        2240,
+        300
+      ]
+    },
+    {
+      "parameters": {
+        "resource": "event",
+        "calendar": {
+          "__rl": true,
+          "mode": "id",
+          "value": "{{GOOGLE_CALENDAR_ID}}"
+        },
+        "start": "={{ $json.bookingData.startTime }}",
+        "end": "={{ $json.bookingData.endTime }}",
+        "additionalFields": {
+          "summary": "={{ ($json.bookingData.serviceType || 'Appointment') + ' - ' + ($json.bookingData.contactName || 'Client') }}",
+          "description": "=Booked via AI Phone Agent\nContact: {{ $json.bookingData.contactName || '' }}\nPhone: {{ $json.bookingData.contactPhone || '' }}\nService: {{ $json.bookingData.serviceType || '' }}"
+        }
+      },
+      "id": "tool-create-booking-calendar",
+      "name": "Create Calendar Event",
+      "type": "n8n-nodes-base.googleCalendar",
+      "typeVersion": 1.2,
+      "position": [
+        2460,
+        220
+      ]
+    },
+    {
+      "parameters": {
+        "sendTo": "{{NOTIFICATION_EMAIL}}",
+        "subject": "=New Booking Confirmed \u2014 {{ $('Normalize Booking Data').first().json.bookingData.contactName }} on {{ $('Normalize Booking Data').first().json.bookingData.startTime }}",
+        "emailType": "html",
+        "message": "=<h2>New Booking Confirmed</h2>\n<p><strong>Contact Name:</strong> {{ $('Normalize Booking Data').first().json.bookingData.contactName }}</p>\n<p><strong>Contact Phone:</strong> {{ $('Normalize Booking Data').first().json.bookingData.contactPhone }}</p>\n<p><strong>Service Type:</strong> {{ $('Normalize Booking Data').first().json.bookingData.serviceType }}</p>\n<p><strong>Start Time:</strong> {{ $('Normalize Booking Data').first().json.bookingData.startTime }}</p>\n<p><strong>End Time:</strong> {{ $('Normalize Booking Data').first().json.bookingData.endTime }}</p>\n<p><strong>Google Calendar Event ID:</strong> {{ $('Create Calendar Event').first().json.id }}</p>",
+        "options": {}
+      },
+      "id": "send-booking-email",
+      "name": "Send Booking Email",
+      "type": "n8n-nodes-base.gmail",
+      "typeVersion": 2.1,
+      "position": [
+        2680,
+        120
+      ]
+    },
+    {
+      "parameters": {
+        "resource": "event",
+        "operation": "update",
+        "calendar": {
+          "__rl": true,
+          "mode": "id",
+          "value": "{{GOOGLE_CALENDAR_ID}}"
+        },
+        "eventId": "={{ $('Create Calendar Event').first().json.id }}",
+        "updateFields": {
+          "reminders": {
+            "values": [
+              {
+                "method": "popup",
+                "minutes": 30
+              }
+            ]
+          }
+        }
+      },
+      "id": "add-calendar-reminder",
+      "name": "Add Calendar Reminder",
+      "type": "n8n-nodes-base.googleCalendar",
+      "typeVersion": 1.2,
+      "position": [
+        2680,
+        320
+      ]
+    },
+    {
+      "parameters": {
+        "jsCode": "const tc=$('Normalize Booking Data').first().json;\nconst cal=$('Create Calendar Event').first().json;\nconst start=(cal.start&&cal.start.dateTime)||tc.bookingData.startTime;\nconst fmt=new Date(start).toLocaleDateString('en-US',{weekday:'long',month:'long',day:'numeric',hour:'numeric',minute:'2-digit',hour12:true});\nreturn [{json:{toolCallId:tc.toolCallId,result:JSON.stringify({success:true,calendarEventId:cal.id,confirmation:`Your ${tc.bookingData.serviceType||'appointment'} is confirmed for ${fmt}. Is there anything else I can help you with?`})}}];"
+      },
+      "id": "tool-booking-response",
+      "name": "Booking Response",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        2900,
+        220
+      ]
+    },
+    {
+      "parameters": {
+        "jsCode": "return [{\n  json: {\n    toolCallId: $json.toolCallId,\n    result: JSON.stringify({\n      success: false,\n      reason: 'time_unavailable',\n      message: 'That appointment time is no longer available. Please select another time.'\n    })\n  }\n}];"
+      },
+      "id": "conflict-response",
+      "name": "Conflict Response",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        2460,
+        400
+      ]
+    },
+    {
+      "parameters": {
+        "jsCode": "return [{\n  json: {\n    toolCallId: $json.toolCallId,\n    result: JSON.stringify({\n      success: false,\n      reason: 'outside_business_hours',\n      message: 'Appointments are only available Monday through Friday between 9 AM and 5 PM Eastern.'\n    })\n  }\n}];"
+      },
+      "id": "outside-business-hours-response",
+      "name": "Outside Business Hours Response",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        1580,
+        480
+      ]
+    },
+    {
+      "parameters": {
+        "jsCode": "const tc=$input.first().json;\nconst now=new Date();const h=now.getHours(),d=now.getDay();\nconst biz=(d>=1&&d<=5&&h>=9&&h<17)||(d===6&&h>=10&&h<14);\nconst result=biz?{action:'transfer',message:\"I'm transferring you to a team member now. Please hold.\"}:{action:'message',message:\"Our office is currently closed. I will pass your message along and someone will get back to you within one business day. What would you like me to tell them?\"};\nreturn [{json:{toolCallId:tc.toolCallId,result:JSON.stringify(result)}}];"
+      },
+      "id": "tool-transfer-to-human",
+      "name": "Transfer to Human",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        1100,
+        540
+      ]
+    },
+    {
+      "parameters": {
+        "jsCode": "const tc=$input.first().json;\nreturn [{json:{toolCallId:tc.toolCallId,result:JSON.stringify({success:true,confirmation:\"I've noted your message and someone will get back to you within one business day. Is there anything else I can help with?\"})}}];"
+      },
+      "id": "tool-take-message",
+      "name": "Take Message",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        1100,
+        700
+      ]
+    },
+    {
+      "parameters": {
+        "jsCode": "const results = $input.all()\n  .filter(i => i.json.toolCallId)\n  .map(i => ({\n    toolCallId: i.json.toolCallId,\n    result: typeof i.json.result === 'string'\n      ? i.json.result\n      : JSON.stringify(i.json.result)\n  }));\nreturn [{ json: { results } }];"
+      },
+      "id": "aggregate-results",
+      "name": "Aggregate Results",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        3120,
+        380
+      ],
+      "alwaysOutputData": true
+    },
+    {
+      "parameters": {
+        "respondWith": "json",
+        "responseBody": "={{ JSON.stringify($json) }}",
+        "options": {}
+      },
+      "id": "respond-tool-calls",
+      "name": "Respond Tool Calls",
+      "type": "n8n-nodes-base.respondToWebhook",
+      "typeVersion": 1.1,
+      "position": [
+        3340,
+        380
+      ]
+    },
+    {
+      "parameters": {
+        "respondWith": "json",
+        "responseBody": "={\"ok\":true}",
+        "options": {}
+      },
+      "id": "respond-ok",
+      "name": "Respond OK",
+      "type": "n8n-nodes-base.respondToWebhook",
+      "typeVersion": 1.1,
+      "position": [
+        660,
+        420
+      ]
+    }
+  ],
+  "connections": {
+    "Vapi Webhook": {
+      "main": [
+        [
+          {
+            "node": "Is Tool Call Event?",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Is Tool Call Event?": {
+      "main": [
+        [
+          {
+            "node": "Parse Tool Calls",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "Respond OK",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Parse Tool Calls": {
+      "main": [
+        [
+          {
+            "node": "Route Tool Call",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Route Tool Call": {
+      "main": [
+        [
+          {
+            "node": "Get Business Info",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "Search FAQ",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "Get Calendar Events",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "Validate Business Hours",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "Transfer to Human",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "Take Message",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Get Business Info": {
+      "main": [
+        [
+          {
+            "node": "Aggregate Results",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Search FAQ": {
+      "main": [
+        [
+          {
+            "node": "Aggregate Results",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Get Calendar Events": {
+      "main": [
+        [
+          {
+            "node": "Process Availability",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Process Availability": {
+      "main": [
+        [
+          {
+            "node": "Aggregate Results",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Validate Business Hours": {
+      "main": [
+        [
+          {
+            "node": "Business Hours Allowed?",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Business Hours Allowed?": {
+      "main": [
+        [
+          {
+            "node": "Normalize Booking Data",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "Outside Business Hours Response",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Normalize Booking Data": {
+      "main": [
+        [
+          {
+            "node": "Get Existing Events",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Get Existing Events": {
+      "main": [
+        [
+          {
+            "node": "Check Conflict",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Check Conflict": {
+      "main": [
+        [
+          {
+            "node": "Conflict Exists?",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Conflict Exists?": {
+      "main": [
+        [
+          {
+            "node": "Create Calendar Event",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "Conflict Response",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Create Calendar Event": {
+      "main": [
+        [
+          {
+            "node": "Send Booking Email",
+            "type": "main",
+            "index": 0
+          },
+          {
+            "node": "Add Calendar Reminder",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Send Booking Email": {
+      "main": [
+        [
+          {
+            "node": "Booking Response",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Add Calendar Reminder": {
+      "main": [
+        [
+          {
+            "node": "Booking Response",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Booking Response": {
+      "main": [
+        [
+          {
+            "node": "Aggregate Results",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Conflict Response": {
+      "main": [
+        [
+          {
+            "node": "Aggregate Results",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Outside Business Hours Response": {
+      "main": [
+        [
+          {
+            "node": "Aggregate Results",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Transfer to Human": {
+      "main": [
+        [
+          {
+            "node": "Aggregate Results",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Take Message": {
+      "main": [
+        [
+          {
+            "node": "Aggregate Results",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Aggregate Results": {
+      "main": [
+        [
+          {
+            "node": "Respond Tool Calls",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    }
+  },
+  "settings": {
+    "executionOrder": "v1",
+    "saveManualExecutions": true,
+    "callerPolicy": "workflowsFromSameOwner"
+  },
+  "pinData": {}
+}
