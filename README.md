@@ -21,3 +21,15 @@ n8n workflow templates for building AI-powered phone agents using [VAPI](https:/
 - Self-hosted or cloud n8n instance
 - [VAPI](https://vapi.ai) account with an AI assistant configured
 - Google Calendar and Gmail OAuth2 credentials set up in n8n
+
+---
+
+## About
+
+**Greg Wojt** is the founder of [AIdaptive Strategies](https://aidaptivestrategies.com), an AI consulting firm helping Canadian small businesses implement practical automation. He holds a PhD in Educational Technology and specializes in healthcare and professional services verticals.
+
+---
+
+## Work With Me
+
+Visit [aidaptivestrategies.com](https://aidaptivestrategies.com) to learn more, or connect on [Upwork](https://www.upwork.com) for custom automation projects tailored to your business.
